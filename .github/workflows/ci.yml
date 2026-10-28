@@ -1,0 +1,44 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions: {contents: read}
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.23", cache: true}
+      - run: go mod tidy
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: go build ./cmd/analytics
+  node:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: {directory: [web, sdk/typescript]}
+    defaults: {run: {working-directory: "${{ matrix.directory }}"}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: npm install
+      - run: npm run typecheck --if-present
+      - run: npm run build
+      - run: npm test --if-present
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config --quiet
+      - run: docker compose --profile tools build ingest web dbt
+  terraform:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: infra/terraform}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check
+      - run: terraform init -backend=false
+      - run: terraform validate

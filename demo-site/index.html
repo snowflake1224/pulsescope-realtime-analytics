@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PulseScope — what this page is</title>
+  <style>
+    :root { color-scheme: dark; --bg: #0c1210; --card: #141c19; --line: #2a3b35; --ink: #eef6f2; --muted: #a9bdb6; --mint: #8ee0bf; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 system-ui, sans-serif; }
+    main { max-width: 820px; margin: auto; padding: 40px 20px 80px; }
+    h1 { font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -0.04em; line-height: 1.1; margin: 12px 0; }
+    h2 { font-size: 1.15rem; margin: 0 0 8px; }
+    p, li { color: var(--muted); }
+    a { color: var(--mint); }
+    .banner { border: 1px solid #3d6b58; background: #13241d; border-radius: 14px; padding: 16px 18px; }
+    .banner strong { color: var(--ink); }
+    .kicker { color: var(--mint); font: 700 12px ui-monospace, monospace; letter-spacing: 0.14em; }
+    section { margin-top: 28px; }
+    article, ol.flow { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 18px 8px; }
+    ol.flow { list-style: none; padding: 8px 0; margin: 0; }
+    ol.flow li { display: grid; grid-template-columns: 2rem 1fr; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--line); color: var(--muted); }
+    ol.flow li:first-child { border-top: 0; }
+    ol.flow b { color: var(--ink); }
+    .num { color: var(--mint); font-family: ui-monospace, monospace; }
+    ul { padding-left: 1.1rem; }
+    .grid { display: grid; gap: 12px; }
+    @media (min-width: 720px) { .grid { grid-template-columns: 1fr 1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="kicker">DESIGN WALKTHROUGH</p>
+    <h1>PulseScope</h1>
+    <div class="banner">
+      <strong>This page is not a live dashboard.</strong>
+      <p>There is no product traffic here, and the numbers on a real analytics screen are not shown. ClickHouse, Redpanda, and the Go services are too heavy to leave running on a free host. This page is the explanation a reviewer can read in a few minutes. The case study is on <a href="https://faraazbuilds.vercel.app/projects/pulsescope">the portfolio</a>.</p>
+    </div>
+
+    <section>
+      <h2>What the system is</h2>
+      <p>PulseScope is a local event-analytics pipeline. A TypeScript SDK sends product events. An ingest API accepts them, Redpanda buffers them, a processor writes them to ClickHouse, and a Next.js dashboard reads funnels and retention from dbt marts. PostgreSQL holds project metadata and the audit log for replays. Redis only remembers recent event IDs.</p>
+      <p>I worked on the TypeScript SDK, the dashboard, and the streaming design. The Go ingestion and processing services were not written by me.</p>
+    </section>
+
+    <section>
+      <h2>Path of one event</h2>
+      <ol class="flow">
+        <li><span class="num">1</span><span><b>SDK.</b> Validates the event, keeps a stable <code>event_id</code>, batches, and retries transient failures with jitter.</span></li>
+        <li><span class="num">2</span><span><b>Ingest.</b> Authenticates the caller, rejects unknown fields, and refuses the event if Redis dedup is down. Accepting it without that check would hide duplicates.</span></li>
+        <li><span class="num">3</span><span><b>Redpanda.</b> The key is the user or anonymous id, so one identity stays in order on one partition.</span></li>
+        <li><span class="num">4</span><span><b>Processor.</b> Inserts into ClickHouse, then commits the offset. A crash between those two steps can repeat an insert. The next step makes that repeat harmless.</span></li>
+        <li><span class="num">5</span><span><b>Dashboard.</b> The browser talks only to the Next.js server. The analytics API key stays on that server.</span></li>
+      </ol>
+    </section>
+
+    <section class="grid">
+      <article>
+        <h2>Why a retry is not a second count</h2>
+        <ul>
+          <li>The client reuses the same event id.</li>
+          <li>Redis rejects that id again for 24 hours on the hot path.</li>
+          <li>ClickHouse uses <code>ReplacingMergeTree</code> with that id, and correctness-sensitive queries use <code>FINAL</code>.</li>
+          <li>A replay keeps the original ids, travels on a separate topic, and is limited to seven days. Every replay state change is written to PostgreSQL.</li>
+        </ul>
+      </article>
+      <article>
+        <h2>What the load test is</h2>
+        <p>The k6 script runs for 30 seconds. It requests 100 events per second and fails if ingest p95 exceeds 300 ms or query p95 exceeds 800 ms.</p>
+        <p>Those are the script’s pass conditions for a local run. This page does not claim they were measured in production.</p>
+      </article>
+    </section>
+
+    <section>
+      <h2>What to review</h2>
+      <ul>
+        <li>The SDK’s batching, jittered retry, and stable event id.</li>
+        <li>The server-side dashboard proxy, so the API key never reaches the browser.</li>
+        <li>The split between ClickHouse for analytics and PostgreSQL for control-plane and replay audit state.</li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "name": "sd3-analytics-dashboard",
+  "private": true,
+  "scripts": {"dev":"next dev","build":"next build","start":"next start","typecheck":"tsc --noEmit"},
+  "dependencies": {"next":"16.2.10","react":"19.2.7","react-dom":"19.2.7","recharts":"3.4.1"},
+  "devDependencies": {"@types/node":"^22.15.0","@types/react":"^19.2.0","@types/react-dom":"^19.2.0","typescript":"^5.9.0"}
+}

@@ -1,0 +1,6 @@
+apiVersion: 1
+providers:
+  - name: Analytics
+    folder: SD-3
+    type: file
+    options: {path: /etc/grafana/provisioning/dashboards}

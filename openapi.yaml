@@ -1,0 +1,244 @@
+openapi: 3.1.0
+info:
+  title: PulseScope Analytics API
+  version: 0.1.0
+  description: |
+    Local-first demo contract for ingest and query. Auth is a per-project
+    bearer API key (`Authorization: Bearer <key>`). This stub documents the
+    endpoints exercised by `scripts/smoke.sh` / `scripts/smoke.ps1`.
+servers:
+  - url: http://localhost:28082
+    description: Ingest (docker-compose default)
+  - url: http://localhost:28083
+    description: Query (docker-compose default)
+paths:
+  /health/ready:
+    get:
+      summary: Readiness probe
+      responses:
+        "200":
+          description: Dependencies reachable
+  /v1/events:
+    post:
+      summary: Ingest a single event
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Event"
+            example:
+              event_id: "550e8400-e29b-41d4-a716-446655440000"
+              event: signup
+              user_id: user-42
+              timestamp: "2026-07-10T12:00:00Z"
+              properties: { plan: pro }
+      responses:
+        "202":
+          description: Accepted (with optional duplicate count)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: integer }
+                  duplicates: { type: integer }
+        "401": { description: Unauthorized }
+        "422": { description: Invalid event }
+  /v1/batch:
+    post:
+      summary: Ingest a batch of 1–500 events
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [batch]
+              properties:
+                batch:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items: { $ref: "#/components/schemas/Event" }
+      responses:
+        "202": { description: Accepted }
+  /v1/funnels:
+    get:
+      summary: Ordered funnel conversion for the last 30 days
+      servers: [{ url: http://localhost:28083 }]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: steps
+          in: query
+          required: false
+          schema: { type: string, default: "signup,activation,payment" }
+          description: Comma-separated event names (2–8 steps)
+      responses:
+        "200":
+          description: Per-step user counts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    step: { type: string }
+                    users: { type: integer }
+  /v1/explorer:
+    get:
+      summary: Recent raw events
+      servers: [{ url: http://localhost:28083 }]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: event
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, minimum: 1, maximum: 500 }
+      responses:
+        "200": { description: Event rows }
+  /v1/catalog:
+    get:
+      summary: List observed event names and properties
+      servers: [{ url: http://localhost:28083 }]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Event catalog
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/CatalogEntry" }
+  /v1/active-users:
+    get:
+      summary: Daily active users for the last 30 days
+      servers: [{ url: http://localhost:28083 }]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Daily active-user series
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DailyActiveUsers" }
+  /v1/retention:
+    get:
+      summary: Weekly cohort retention through week eight
+      servers: [{ url: http://localhost:28083 }]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Cohort retention rows
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/RetentionRow" }
+  /v1/replays:
+    get:
+      summary: List recent replay jobs
+      servers: [{ url: http://localhost:28084 }]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Replay jobs
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ReplayJob" }
+    post:
+      summary: Replay a bounded event range
+      servers: [{ url: http://localhost:28084 }]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: X-Actor
+          in: header
+          required: false
+          schema: { type: string, maxLength: 256 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReplayRequest" }
+      responses:
+        "202":
+          description: Replay completed and events were queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReplayAccepted" }
+        "400": { description: Invalid or unbounded time range }
+        "422": { description: Replay exceeds event limit }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    Event:
+      type: object
+      required: [event]
+      properties:
+        event_id: { type: string, maxLength: 128 }
+        event: { type: string, maxLength: 128 }
+        user_id: { type: string, maxLength: 256 }
+        anonymous_id: { type: string, maxLength: 256 }
+        timestamp: { type: string, format: date-time }
+        properties: { type: object, additionalProperties: true }
+        context: { type: object, additionalProperties: true }
+        schema_version: { type: integer, minimum: 1 }
+      description: >
+        Either user_id or anonymous_id is required. project_id, received_at,
+        and replay_id are server-managed and rejected if supplied.
+    CatalogEntry:
+      type: object
+      required: [event, count, last_seen, properties]
+      properties:
+        event: { type: string }
+        count: { type: integer, format: int64 }
+        last_seen: { type: string, format: date-time }
+        properties: { type: array, items: { type: string } }
+    DailyActiveUsers:
+      type: object
+      required: [date, users]
+      properties:
+        date: { type: string, format: date }
+        users: { type: integer, format: int64 }
+    RetentionRow:
+      type: object
+      required: [cohort, week, users]
+      properties:
+        cohort: { type: string, format: date }
+        week: { type: integer, minimum: 0, maximum: 8 }
+        users: { type: integer, format: int64 }
+    ReplayRequest:
+      type: object
+      required: [from, to, reason]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        event: { type: string, maxLength: 128 }
+        reason: { type: string, minLength: 10, maxLength: 2048 }
+      description: The requested range must be at most seven days.
+    ReplayJob:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [running, completed, failed] }
+        requested_by: { type: string }
+        reason: { type: string }
+        created_at: { type: string, format: date-time }
+        event_count: { type: integer, format: int64 }
+    ReplayAccepted:
+      type: object
+      required: [id, events]
+      properties:
+        id: { type: string, format: uuid }
+        events: { type: integer, format: int64 }
