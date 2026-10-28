@@ -32,13 +32,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose config --quiet
-      - run: docker compose --profile tools build ingest web dbt
-  terraform:
-    runs-on: ubuntu-latest
-    defaults: {run: {working-directory: infra/terraform}}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
-      - run: terraform fmt -check
-      - run: terraform init -backend=false
-      - run: terraform validate
+      - run: docker compose build ingest web

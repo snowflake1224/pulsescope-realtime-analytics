@@ -6,7 +6,6 @@ x-app: &app
     API_KEY: ${API_KEY:-dev_analytics_key}
     KAFKA_BROKERS: redpanda:9092
     EVENT_TOPIC: analytics.events.v1
-    REPLAY_TOPIC: analytics.replay.v1
     POSTGRES_DSN: postgres://analytics:analytics@postgres:5432/analytics?sslmode=disable
     CLICKHOUSE_DSN: clickhouse://analytics:analytics@clickhouse:9000/analytics
     REDIS_ADDR: redis:6379
@@ -62,10 +61,8 @@ services:
     command:
       - |
         rpk topic create analytics.events.v1 --brokers redpanda:9092 --partitions 6 --replicas 1 || rpk topic describe analytics.events.v1 --brokers redpanda:9092
-        rpk topic create analytics.replay.v1 --brokers redpanda:9092 --partitions 3 --replicas 1 || rpk topic describe analytics.replay.v1 --brokers redpanda:9092
         rpk topic create analytics.dlq.v1 --brokers redpanda:9092 --partitions 3 --replicas 1 || rpk topic describe analytics.dlq.v1 --brokers redpanda:9092
         rpk topic alter-config analytics.events.v1 --set retention.ms=604800000 --brokers redpanda:9092
-        rpk topic alter-config analytics.replay.v1 --set retention.ms=86400000 --brokers redpanda:9092
     networks: [analytics]
 
   clickhouse:
@@ -107,15 +104,6 @@ services:
       clickhouse: {condition: service_healthy}
       postgres: {condition: service_healthy}
 
-  replay:
-    <<: *app
-    environment: {<<: *app-env, SERVICE: replay, PORT: "18084"}
-    ports: ["${REPLAY_PORT:-28084}:18084"]
-    depends_on:
-      topic-init: {condition: service_completed_successfully}
-      clickhouse: {condition: service_healthy}
-      postgres: {condition: service_healthy}
-
   seed:
     image: python:3.13-alpine
     restart: "no"
@@ -139,18 +127,6 @@ services:
     depends_on: {query: {condition: service_healthy}}
     healthcheck: {test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"], interval: 5s, timeout: 3s, retries: 20, start_period: 10s}
     deploy: {resources: {limits: {memory: 256M}}}
-    networks: [analytics]
-
-  dbt:
-    build: ./dbt
-    profiles: [tools]
-    command: ["build", "--profiles-dir", "/usr/app"]
-    volumes:
-      - ./dbt/models:/usr/app/models:ro
-      - ./dbt/dbt_project.yml:/usr/app/dbt_project.yml:ro
-      - ./dbt/profiles.yml.example:/usr/app/profiles.yml:ro
-    depends_on: {clickhouse: {condition: service_healthy}}
-    deploy: {resources: {limits: {memory: 384M}}}
     networks: [analytics]
 
   prometheus:

@@ -27,41 +27,6 @@ CREATE TABLE IF NOT EXISTS event_schemas (
   PRIMARY KEY(project_id, event_name, version)
 );
 
-CREATE TABLE IF NOT EXISTS replay_jobs (
-  id uuid PRIMARY KEY,
-  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  status text NOT NULL CHECK (status IN ('running','completed','failed')),
-  requested_by text NOT NULL,
-  reason text NOT NULL,
-  from_time timestamptz NOT NULL,
-  to_time timestamptz NOT NULL,
-  event_name text NOT NULL DEFAULT '',
-  event_count bigint NOT NULL DEFAULT 0,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  completed_at timestamptz
-);
-
-CREATE TABLE IF NOT EXISTS audit_log (
-  id bigserial PRIMARY KEY,
-  actor text NOT NULL,
-  action text NOT NULL,
-  resource_type text NOT NULL,
-  resource_id text NOT NULL,
-  detail jsonb NOT NULL DEFAULT '{}',
-  occurred_at timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE OR REPLACE FUNCTION audit_replay() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  INSERT INTO audit_log(actor,action,resource_type,resource_id,detail)
-  VALUES(NEW.requested_by, TG_OP, 'replay', NEW.id::text,
-    jsonb_build_object('status',NEW.status,'reason',NEW.reason,'event_count',NEW.event_count));
-  RETURN NEW;
-END $$;
-DROP TRIGGER IF EXISTS replay_audit ON replay_jobs;
-CREATE TRIGGER replay_audit AFTER INSERT OR UPDATE ON replay_jobs
-FOR EACH ROW EXECUTE FUNCTION audit_replay();
-
 INSERT INTO projects(name, api_key_hash)
 VALUES ('local-demo', encode(digest('dev_analytics_key','sha256'),'hex'))
 ON CONFLICT(name) DO NOTHING;

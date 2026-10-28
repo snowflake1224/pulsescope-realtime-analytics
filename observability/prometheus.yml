@@ -2,7 +2,7 @@ global: {scrape_interval: 10s}
 scrape_configs:
   - job_name: analytics
     static_configs:
-      - targets: ["ingest:18082","query:18083","replay:18084","processor:18085"]
+      - targets: ["ingest:18082","query:18083","processor:18085"]
   - job_name: redpanda
     metrics_path: /public_metrics
     static_configs: [{targets: ["redpanda:9644"]}]

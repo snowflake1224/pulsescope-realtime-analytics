@@ -41,7 +41,7 @@ echo "${RESP}" | grep -Eq '"accepted"[[:space:]]*:[[:space:]]*1' || {
 sleep 3
 
 echo "Querying funnel ..."
-FUNNEL=$(curl -sf "${QUERY_URL}/v1/funnels?steps=signup,activation,payment" -H "${AUTH}")
+FUNNEL=$(curl -sf "${QUERY_URL}/v1/funnels?steps=signup,payment" -H "${AUTH}")
 echo "${FUNNEL}" | grep -q 'signup' || {
   echo "funnel response missing signup step: ${FUNNEL}" >&2
   exit 1

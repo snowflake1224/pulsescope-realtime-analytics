@@ -119,6 +119,22 @@ func TestWriteJSONAndSecurityHeaders(t *testing.T) {
 	}
 }
 
+func TestFunnelStepsTwoDistinctEvents(t *testing.T) {
+	a, b, err := funnelSteps("")
+	if err != nil || a != "signup" || b != "payment" {
+		t.Fatalf("default steps = %q,%q,%v", a, b, err)
+	}
+	a, b, err = funnelSteps(" signup , activation ")
+	if err != nil || a != "signup" || b != "activation" {
+		t.Fatalf("trimmed steps = %q,%q,%v", a, b, err)
+	}
+	for _, raw := range []string{"signup", "signup,activation,payment", "signup,signup", "signup,", strings.Repeat("x", 129) + ",payment"} {
+		if _, _, err := funnelSteps(raw); err == nil {
+			t.Errorf("funnelSteps(%q) should fail", raw)
+		}
+	}
+}
+
 func TestProjectIDFromContext(t *testing.T) {
 	if projectID(context.Background()) != "" {
 		t.Fatal("empty context should yield empty project id")

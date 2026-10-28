@@ -10,7 +10,7 @@ type Retention={cohort:string;week:number;users:number};
 async function load<T>(path:string):Promise<T>{const r=await fetch(`/api/analytics/${path}`);if(!r.ok)throw new Error(await r.text());return r.json()}
 export default function Dashboard(){
  const [active,setActive]=useState<Active[]>([]),[funnel,setFunnel]=useState<Funnel[]>([]),[events,setEvents]=useState<Event[]>([]),[retention,setRetention]=useState<Retention[]>([]),[filter,setFilter]=useState(""),[error,setError]=useState("");
- const refresh=()=>Promise.all([load<Active[]>("active-users").then(setActive),load<Funnel[]>("funnels?steps=signup,activation,payment").then(setFunnel),load<Event[]>(`explorer?limit=50&event=${encodeURIComponent(filter)}`).then(setEvents),load<Retention[]>("retention").then(setRetention)]).catch(e=>setError(String(e)));
+ const refresh=()=>Promise.all([load<Active[]>("active-users").then(setActive),load<Funnel[]>("funnels?steps=signup,payment").then(setFunnel),load<Event[]>(`explorer?limit=50&event=${encodeURIComponent(filter)}`).then(setEvents),load<Retention[]>("retention").then(setRetention)]).catch(e=>setError(String(e)));
  useEffect(()=>{refresh();const id=setInterval(refresh,15000);return()=>clearInterval(id)},[filter]);
  const latest=active.at(-1)?.users||0,total=funnel[0]?.users||0,paid=funnel.at(-1)?.users||0;
  return <main>

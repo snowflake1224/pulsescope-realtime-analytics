@@ -39,7 +39,7 @@ $accepted = Invoke-RestMethod -Method Post -Uri "$ingest/v1/events" -Headers $he
 if ($accepted.accepted -ne 1) { throw "Event was not accepted: $($accepted | ConvertTo-Json -Compress)" }
 
 Start-Sleep -Seconds 3
-$funnel = Invoke-RestMethod -Uri "$query/v1/funnels?steps=signup,activation,payment" -Headers $headers
+$funnel = Invoke-RestMethod -Uri "$query/v1/funnels?steps=signup,payment" -Headers $headers
 $signup = $funnel | Where-Object { $_.step -eq "signup" }
 if (-not $signup) { throw "Funnel response missing signup step: $($funnel | ConvertTo-Json -Compress)" }
 

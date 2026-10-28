@@ -6,8 +6,6 @@
 **/dist
 **/*.log
 docs
-infra
 tests
-dbt
 observability
 scripts

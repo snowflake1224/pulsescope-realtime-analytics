@@ -38,22 +38,20 @@ type Event struct {
 	Context     map[string]any `json:"context,omitempty"`
 	SchemaVer   int            `json:"schema_version"`
 	ReceivedAt  time.Time      `json:"received_at"`
-	ReplayID    string         `json:"replay_id,omitempty"`
 }
 
 type projectContextKey struct{}
 
 type App struct {
-	service     string
-	kafka       string
-	topic       string
-	replayTopic string
-	ch          *sql.DB
-	pg          *sql.DB
-	redis       *redis.Client
-	writer      *kafka.Writer
-	sem         chan struct{}
-	apiKey      string
+	service string
+	kafka   string
+	topic   string
+	ch      *sql.DB
+	pg      *sql.DB
+	redis   *redis.Client
+	writer  *kafka.Writer
+	sem     chan struct{}
+	apiKey  string
 }
 
 var (
@@ -116,8 +114,6 @@ func main() {
 		mux.HandleFunc("/v1/active-users", app.auth(app.activeUsers))
 		mux.HandleFunc("/v1/funnels", app.auth(app.funnels))
 		mux.HandleFunc("/v1/retention", app.auth(app.retention))
-	case "replay":
-		mux.HandleFunc("/v1/replays", app.auth(app.replays))
 	default:
 		log.Fatalf("unknown SERVICE %q", app.service)
 	}
@@ -136,7 +132,7 @@ func main() {
 
 func newApp() (*App, error) {
 	service := env("SERVICE", "ingest")
-	a := &App{service: service, kafka: env("KAFKA_BROKERS", "redpanda:9092"), topic: env("EVENT_TOPIC", "analytics.events.v1"), replayTopic: env("REPLAY_TOPIC", "analytics.replay.v1"), apiKey: env("API_KEY", "dev_analytics_key")}
+	a := &App{service: service, kafka: env("KAFKA_BROKERS", "redpanda:9092"), topic: env("EVENT_TOPIC", "analytics.events.v1"), apiKey: env("API_KEY", "dev_analytics_key")}
 	maxInflight, err := strconv.Atoi(env("MAX_INFLIGHT", "64"))
 	if err != nil || maxInflight < 1 || maxInflight > 10000 {
 		return nil, fmt.Errorf("MAX_INFLIGHT must be between 1 and 10000")
@@ -224,7 +220,7 @@ func (a *App) ready(w http.ResponseWriter, r *http.Request) {
 	} else {
 		checks["postgres"] = "ok"
 	}
-	if a.service == "query" || a.service == "replay" {
+	if a.service == "query" {
 		if err := a.ch.PingContext(ctx); err != nil {
 			checks["clickhouse"] = err.Error()
 		} else {
@@ -238,7 +234,7 @@ func (a *App) ready(w http.ResponseWriter, r *http.Request) {
 			checks["redis"] = "ok"
 		}
 	}
-	if a.service == "ingest" || a.service == "replay" {
+	if a.service == "ingest" {
 		conn, err := kafka.DialContext(ctx, "tcp", strings.Split(a.kafka, ",")[0])
 		if err != nil {
 			checks["broker"] = err.Error()
@@ -288,7 +284,7 @@ func (a *App) ingest(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	for i := range events {
 		e := &events[i]
-		if e.ProjectID != "" || !e.ReceivedAt.IsZero() || e.ReplayID != "" {
+		if e.ProjectID != "" || !e.ReceivedAt.IsZero() {
 			writeJSON(w, 422, map[string]any{"error": "server-managed fields are not accepted", "index": i})
 			return
 		}
@@ -374,19 +370,7 @@ func decode(r *http.Request, v any) error {
 }
 
 func (a *App) process(ctx context.Context) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	errs := make(chan error, 2)
-	go func() { errs <- a.processTopic(ctx, a.topic, "analytics-processor-v1") }()
-	go func() { errs <- a.processTopic(ctx, a.replayTopic, "analytics-replay-processor-v1") }()
-	first := <-errs
-	cancel()
-	<-errs
-	return first
-}
-
-func (a *App) processTopic(ctx context.Context, topic, groupID string) error {
-	reader := kafka.NewReader(kafka.ReaderConfig{Brokers: strings.Split(a.kafka, ","), Topic: topic, GroupID: groupID, MinBytes: 1, MaxBytes: 10e6, MaxWait: time.Second, CommitInterval: 0})
+	reader := kafka.NewReader(kafka.ReaderConfig{Brokers: strings.Split(a.kafka, ","), Topic: a.topic, GroupID: "analytics-processor-v1", MinBytes: 1, MaxBytes: 10e6, MaxWait: time.Second, CommitInterval: 0})
 	defer reader.Close()
 	dlq := &kafka.Writer{Addr: kafka.TCP(strings.Split(a.kafka, ",")...), Topic: "analytics.dlq.v1", Balancer: &kafka.Hash{}, RequiredAcks: kafka.RequireAll}
 	defer dlq.Close()
@@ -415,8 +399,8 @@ func (a *App) processTopic(ctx context.Context, topic, groupID string) error {
 		props, _ := json.Marshal(e.Properties)
 		contextJSON, _ := json.Marshal(e.Context)
 		late := e.Timestamp.Before(e.ReceivedAt.Add(-24 * time.Hour))
-		_, err = a.ch.ExecContext(ctx, `INSERT INTO events_raw (project_id,event_id,event_name,user_id,anonymous_id,event_time,received_at,properties,context,schema_version,is_late,replay_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-			e.ProjectID, e.ID, e.Name, e.UserID, e.AnonymousID, e.Timestamp, e.ReceivedAt, string(props), string(contextJSON), e.SchemaVer, late, e.ReplayID)
+		_, err = a.ch.ExecContext(ctx, `INSERT INTO events_raw (project_id,event_id,event_name,user_id,anonymous_id,event_time,received_at,properties,context,schema_version,is_late) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+			e.ProjectID, e.ID, e.Name, e.UserID, e.AnonymousID, e.Timestamp, e.ReceivedAt, string(props), string(contextJSON), e.SchemaVer, late)
 		if err != nil {
 			log.Printf("clickhouse insert: %v", err)
 			time.Sleep(time.Second)
@@ -466,7 +450,7 @@ func (a *App) explorer(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("event")
 	user := r.URL.Query().Get("user_id")
 	limit := boundedInt(r.URL.Query().Get("limit"), 100, 1, 500)
-	rows, err := a.ch.QueryContext(r.Context(), `SELECT event_id,event_name,user_id,anonymous_id,event_time,properties,is_late,replay_id FROM events_raw FINAL WHERE project_id=? AND (?='' OR event_name=?) AND (?='' OR user_id=?) ORDER BY event_time DESC LIMIT ?`, projectID(r.Context()), name, name, user, user, limit)
+	rows, err := a.ch.QueryContext(r.Context(), `SELECT event_id,event_name,user_id,anonymous_id,event_time,properties,is_late FROM events_raw FINAL WHERE project_id=? AND (?='' OR event_name=?) AND (?='' OR user_id=?) ORDER BY event_time DESC LIMIT ?`, projectID(r.Context()), name, name, user, user, limit)
 	if err != nil {
 		fail(w, err)
 		return
@@ -474,13 +458,13 @@ func (a *App) explorer(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, n, u, an, p, rid string
+		var id, n, u, an, p string
 		var t time.Time
 		var late bool
-		if rows.Scan(&id, &n, &u, &an, &t, &p, &late, &rid) == nil {
+		if rows.Scan(&id, &n, &u, &an, &t, &p, &late) == nil {
 			var props any
 			_ = json.Unmarshal([]byte(p), &props)
-			out = append(out, map[string]any{"event_id": id, "event": n, "user_id": u, "anonymous_id": an, "timestamp": t, "properties": props, "late": late, "replay_id": rid})
+			out = append(out, map[string]any{"event_id": id, "event": n, "user_id": u, "anonymous_id": an, "timestamp": t, "properties": props, "late": late})
 		}
 	}
 	writeJSON(w, 200, out)
@@ -501,54 +485,48 @@ func (a *App) activeUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, out)
 }
-func (a *App) funnels(w http.ResponseWriter, r *http.Request) {
-	rawSteps := r.URL.Query().Get("steps")
-	if rawSteps == "" {
-		rawSteps = "signup,activation,payment"
+func funnelSteps(raw string) (string, string, error) {
+	if raw == "" {
+		raw = "signup,payment"
 	}
-	steps := strings.Split(rawSteps, ",")
-	if len(steps) < 2 || len(steps) > 8 {
-		writeJSON(w, 400, map[string]string{"error": "steps must contain 2..8 event names"})
+	steps := strings.Split(raw, ",")
+	if len(steps) != 2 {
+		return "", "", errors.New("steps must contain exactly two event names")
+	}
+	a, b := strings.TrimSpace(steps[0]), strings.TrimSpace(steps[1])
+	if a == "" || b == "" || len(a) > 128 || len(b) > 128 || a == b {
+		return "", "", errors.New("invalid funnel step")
+	}
+	return a, b, nil
+}
+
+// funnels counts users who did step A in the last 30 days, and how many of them did step B afterwards.
+func (a *App) funnels(w http.ResponseWriter, r *http.Request) {
+	stepA, stepB, err := funnelSteps(r.URL.Query().Get("steps"))
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	conditions := make([]string, len(steps))
-	args := make([]any, 0, len(steps)+1)
-	for i, s := range steps {
-		s = strings.TrimSpace(s)
-		if s == "" || len(s) > 128 {
-			writeJSON(w, 400, map[string]string{"error": "invalid funnel step"})
-			return
-		}
-		steps[i] = s
-		conditions[i] = "event_name = ?"
-		args = append(args, s)
-	}
-	q := fmt.Sprintf(`SELECT funnel_level,count() users FROM (SELECT windowFunnel(2592000)(event_time,%s) funnel_level FROM events_raw FINAL WHERE project_id=? AND event_time>=now()-INTERVAL 30 DAY GROUP BY if(user_id!='',user_id,anonymous_id)) GROUP BY funnel_level`, strings.Join(conditions, ","))
-	args = append(args, projectID(r.Context()))
-	rows, err := a.ch.QueryContext(r.Context(), q, args...)
+	var didA, didB uint64
+	err = a.ch.QueryRowContext(r.Context(), `
+		SELECT count(), countIf(b_count > 0 AND last_b > first_a)
+		FROM
+		(
+			SELECT minIf(event_time, event_name = ?) AS first_a,
+				maxIf(event_time, event_name = ?) AS last_b,
+				countIf(event_name = ?) AS a_count,
+				countIf(event_name = ?) AS b_count
+			FROM events_raw
+			WHERE project_id = ? AND event_time >= now() - INTERVAL 30 DAY AND event_name IN (?, ?)
+			GROUP BY if(user_id != '', user_id, anonymous_id)
+		)
+		WHERE a_count > 0`,
+		stepA, stepB, stepA, stepB, projectID(r.Context()), stepA, stepB).Scan(&didA, &didB)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	defer rows.Close()
-	levels := map[uint8]uint64{}
-	for rows.Next() {
-		var level uint8
-		var n uint64
-		_ = rows.Scan(&level, &n)
-		levels[level] = n
-	}
-	out := []map[string]any{}
-	for i, s := range steps {
-		var users uint64
-		for level, n := range levels {
-			if int(level) >= i+1 {
-				users += n
-			}
-		}
-		out = append(out, map[string]any{"step": s, "users": users})
-	}
-	writeJSON(w, 200, out)
+	writeJSON(w, 200, []map[string]any{{"step": stepA, "users": didA}, {"step": stepB, "users": didB}})
 }
 func (a *App) retention(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.ch.QueryContext(r.Context(), `WITH firsts AS (SELECT if(user_id!='',user_id,anonymous_id) uid,toStartOfWeek(min(event_time),1,'UTC') cohort FROM events_raw FINAL WHERE project_id=? GROUP BY uid), activity AS (SELECT if(user_id!='',user_id,anonymous_id) uid,event_time FROM events_raw FINAL WHERE project_id=?) SELECT cohort,dateDiff('week',cohort,toStartOfWeek(event_time,1,'UTC')) week,uniqExact(uid) users FROM activity INNER JOIN firsts USING uid WHERE dateDiff('week',cohort,toStartOfWeek(event_time,1,'UTC')) BETWEEN 0 AND 8 GROUP BY cohort,week ORDER BY cohort,week`, projectID(r.Context()), projectID(r.Context()))
@@ -568,124 +546,6 @@ func (a *App) retention(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-func (a *App) replays(w http.ResponseWriter, r *http.Request) {
-	pid := projectID(r.Context())
-	if r.Method == http.MethodGet {
-		rows, err := a.pg.QueryContext(r.Context(), `SELECT id,status,requested_by,reason,created_at,event_count FROM replay_jobs WHERE project_id=$1 ORDER BY created_at DESC LIMIT 100`, pid)
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		defer rows.Close()
-		out := []map[string]any{}
-		for rows.Next() {
-			var id, status, by, reason string
-			var at time.Time
-			var n int64
-			_ = rows.Scan(&id, &status, &by, &reason, &at, &n)
-			out = append(out, map[string]any{"id": id, "status": status, "requested_by": by, "reason": reason, "created_at": at, "event_count": n})
-		}
-		writeJSON(w, 200, out)
-		return
-	}
-	if r.Method != http.MethodPost {
-		w.WriteHeader(405)
-		return
-	}
-	var in struct {
-		From   time.Time `json:"from"`
-		To     time.Time `json:"to"`
-		Event  string    `json:"event"`
-		Reason string    `json:"reason"`
-	}
-	if decode(r, &in) != nil || in.From.IsZero() || in.To.IsZero() || !in.To.After(in.From) || in.To.Sub(in.From) > 7*24*time.Hour || len(in.Reason) < 10 {
-		writeJSON(w, 400, map[string]string{"error": "ordered from/to (max 7d) and reason required"})
-		return
-	}
-	var sourceCount uint64
-	if err := a.ch.QueryRowContext(r.Context(), `SELECT count() FROM events_raw FINAL WHERE project_id=? AND event_time>=? AND event_time<? AND (?='' OR event_name=?)`, pid, in.From, in.To, in.Event, in.Event).Scan(&sourceCount); err != nil {
-		fail(w, err)
-		return
-	}
-	if sourceCount > 100000 {
-		writeJSON(w, 422, map[string]string{"error": "replay exceeds 100000 event limit"})
-		return
-	}
-	id := uuid.NewString()
-	by := r.Header.Get("X-Actor")
-	if by == "" {
-		by = "api-key"
-	}
-	_, err := a.pg.ExecContext(r.Context(), `INSERT INTO replay_jobs(id,project_id,status,requested_by,reason,from_time,to_time,event_name) VALUES($1,$2,'running',$3,$4,$5,$6,$7)`, id, pid, by, in.Reason, in.From, in.To, in.Event)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	rows, err := a.ch.QueryContext(r.Context(), `SELECT event_id,event_name,user_id,anonymous_id,event_time,received_at,properties,context,schema_version FROM events_raw FINAL WHERE project_id=? AND event_time>=? AND event_time<? AND (?='' OR event_name=?) ORDER BY event_id LIMIT 100000`, pid, in.From, in.To, in.Event, in.Event)
-	if err != nil {
-		a.failReplay(r.Context(), id, 0)
-		fail(w, err)
-		return
-	}
-	defer rows.Close()
-	count := 0
-	replayWriter := &kafka.Writer{Addr: kafka.TCP(strings.Split(a.kafka, ",")...), Topic: a.replayTopic, Balancer: &kafka.Hash{}, RequiredAcks: kafka.RequireAll}
-	defer replayWriter.Close()
-	pending := make([]kafka.Message, 0, 500)
-	flush := func() error {
-		if len(pending) == 0 {
-			return nil
-		}
-		if err := replayWriter.WriteMessages(r.Context(), pending...); err != nil {
-			return err
-		}
-		count += len(pending)
-		pending = pending[:0]
-		return nil
-	}
-	for rows.Next() {
-		var e Event
-		var p, c string
-		if err = rows.Scan(&e.ID, &e.Name, &e.UserID, &e.AnonymousID, &e.Timestamp, &e.ReceivedAt, &p, &c, &e.SchemaVer); err != nil {
-			a.failReplay(context.Background(), id, count)
-			fail(w, err)
-			return
-		}
-		e.ProjectID = pid
-		_ = json.Unmarshal([]byte(p), &e.Properties)
-		_ = json.Unmarshal([]byte(c), &e.Context)
-		e.ReplayID = id
-		b, _ := json.Marshal(e)
-		pending = append(pending, kafka.Message{Key: []byte(partitionKey(e)), Value: b, Headers: []kafka.Header{{Key: "replay-id", Value: []byte(id)}}})
-		if len(pending) == cap(pending) {
-			if err = flush(); err != nil {
-				a.failReplay(context.Background(), id, count)
-				fail(w, err)
-				return
-			}
-		}
-	}
-	if err = rows.Err(); err != nil {
-		a.failReplay(context.Background(), id, count)
-		fail(w, err)
-		return
-	}
-	if err = flush(); err != nil {
-		a.failReplay(context.Background(), id, count)
-		fail(w, err)
-		return
-	}
-	_, err = a.pg.ExecContext(r.Context(), `UPDATE replay_jobs SET status='completed',event_count=$2,completed_at=now() WHERE id=$1`, id, count)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	writeJSON(w, 202, map[string]any{"id": id, "events": count})
-}
-
-func (a *App) failReplay(ctx context.Context, id string, count int) {
-	_, _ = a.pg.ExecContext(ctx, `UPDATE replay_jobs SET status='failed',event_count=$2,completed_at=now() WHERE id=$1`, id, count)
-}
 func max64(a, b int64) int64 {
 	if a > b {
 		return a

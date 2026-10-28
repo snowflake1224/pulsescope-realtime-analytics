@@ -1,95 +1,63 @@
-# PulseScope — real-time product analytics
+# PulseScope
 
-![local-first](https://img.shields.io/badge/demo-local--first-0ea5e9)
-![terraform](https://img.shields.io/badge/terraform-foundation--only-gray)
+A small product-analytics system. A TypeScript SDK batches events, each with a stable `event_id`. A Go ingest service accepts them and puts them on Redpanda, a Go processor writes them to ClickHouse, and a Next.js dashboard shows a funnel: users who did step A and then step B. If a client retries an event with the same `event_id`, it is counted once, because the events table keeps one row per `event_id`. A replay would also keep the same `event_id`.
 
-A locally runnable event analytics platform: authenticated Go ingestion, Redpanda buffering, Go stream processing, ClickHouse analytics, PostgreSQL control-plane data, Redis hot deduplication, audited replay, dbt marts, a Next.js/Recharts dashboard, TypeScript SDK, load tests, and observability.
-
-> **Local-first demo.** `docker compose up` is the supported path. The Terraform
-> under `infra/terraform` is a **foundation-only** sketch (ECR repos, logs,
-> encrypted archive bucket) — it is not a turnkey cloud deploy and is not
-> required to run the demo.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the one-page design.
 
 ## Run it
 
-Requirements: Docker Desktop with at least 4 GB available. The compose limits total memory to roughly 3.2 GB and uses ports chosen not to overlap the sibling projects.
+Requirements: Docker Desktop with about 4 GB of memory available.
 
 ```powershell
 Copy-Item .env.example .env
 docker compose up --build -d --wait
 ```
 
-Compose automatically runs the one-shot `seed` service after ingest and query
-are healthy. It posts deterministic demo data through the public ingest API;
-inspect it with `docker compose logs seed`. Re-run it manually after a reset
-with `docker compose run --rm seed`. Re-running against existing data is safe:
-the demo events have stable IDs and are deduplicated.
+A one-shot `seed` service posts demo data through the ingest API once the stack is healthy (`docker compose logs seed`). Re-running it with `docker compose run --rm seed` is safe because the demo events have stable ids.
 
-Open:
+Local URLs:
 
 - Dashboard: http://localhost:23003
-- Grafana: http://localhost:23004 (`admin` / `admin` for local administration)
+- Grafana: http://localhost:23004 (`admin` / `admin`)
 - Prometheus: http://localhost:29190
 - Ingest API: http://localhost:28082
 - Query API: http://localhost:28083
-- Replay API: http://localhost:28084
 
-Stop with `docker compose down`; reset all local data with `docker compose down -v`.
+Stop with `docker compose down`. Reset all data with `docker compose down -v`.
 
-## API examples
+## API example
 
 ```powershell
 $h = @{ Authorization = "Bearer dev_analytics_key"; "Content-Type" = "application/json" }
-$event = '{"event":"signup","user_id":"user-42","anonymous_id":"anon-42","timestamp":"2026-07-10T12:00:00Z","properties":{"plan":"pro"}}'
+$event = '{"event_id":"550e8400-e29b-41d4-a716-446655440000","event":"signup","user_id":"user-42","properties":{"plan":"pro"}}'
 Invoke-RestMethod -Method Post http://localhost:28082/v1/events -Headers $h -Body $event
-Invoke-RestMethod http://localhost:28083/v1/funnels?steps=signup,activation,payment -Headers $h
+Invoke-RestMethod -Method Post http://localhost:28082/v1/events -Headers $h -Body $event   # duplicates: 1
+Invoke-RestMethod "http://localhost:28083/v1/funnels?steps=signup,payment" -Headers $h
 ```
 
-Batch shape is `{"batch":[event, ...]}` with 1–500 events. Every event requires `event` and either `user_id` or `anonymous_id`; clients should supply a stable UUID `event_id`. Unknown top-level fields are rejected, while `properties` and `context` deliberately permit additive evolution.
+Batches go to `/v1/batch` as `{"batch":[event, ...]}` with 1–500 events. Every event needs `event` and either `user_id` or `anonymous_id`. The full contract is in [openapi.yaml](openapi.yaml).
 
-Replay requires a bounded range (maximum seven days) and a meaningful reason:
-
-```json
-{"from":"2026-07-01T00:00:00Z","to":"2026-07-02T00:00:00Z","event":"payment","reason":"Rebuild corrected payment model"}
-```
-
-Send it to `POST :28084/v1/replays` with Authorization and optional `X-Actor`. Replayed events retain their IDs, carry `replay_id`, and travel on the isolated `analytics.replay.v1` topic; `ReplacingMergeTree` plus `FINAL` prevents double counting. Every replay state transition is audited in PostgreSQL.
-
-## Development and verification
+## Checks
 
 ```powershell
 docker run --rm -v "${PWD}:/src" -w /src golang:1.23 go test ./...
-docker run --rm -v "${PWD}:/src" -w /src golang:1.23 go vet ./...
-docker compose build
+./scripts/smoke.ps1        # or: bash ./scripts/smoke.sh
 docker run --rm -i grafana/k6 run -e INGEST_URL=http://host.docker.internal:28082 -e QUERY_URL=http://host.docker.internal:28083 - < tests/k6/load.js
 ```
 
-Smoke the running stack (waits for health, posts a `signup` event, queries the funnel):
+The smoke script posts a `signup` event and checks that the funnel endpoint answers.
 
-```powershell
-./scripts/smoke.ps1
-# or: bash ./scripts/smoke.sh
-```
+`tests/k6/load.js` is a laptop check. It sends about 100 events/s for 30 seconds while querying, and the run fails if ingest p95 goes over 300 ms or query p95 goes over 800 ms. Those are pass conditions for the test, not a production measurement.
 
-Run the pinned ClickHouse dbt adapter without host Python (uses `dbt/profiles.yml.example`; no host-side `profiles.yml` needed):
+## Deploy
 
-```powershell
-docker compose --profile tools run --rm dbt
-```
+Docker Compose is the deploy. On a real cloud account this would be one VM running the same containers, with secrets in an env file instead of the defaults in `.env.example`.
 
-## Repository map
+## Layout
 
-- `cmd/analytics`: one hardened Go artifact, selected as ingest/query/processor/replay by `SERVICE`
-- `migrations`: idempotent PostgreSQL and ClickHouse initialization
-- `web`: server-proxied Next dashboard; API key never reaches the browser
-- `sdk/typescript`: batching, retries with jitter, validation, identify, and graceful flush
-- `dbt`: deduplicated staging model, product mart, and data tests
-- `observability`: Prometheus scraping and provisioned Grafana operations dashboard
-- `tests/k6`: simultaneous ingest/query SLO test
-- `infra/terraform`: **foundation-only** cloud sketch (registries/logs/archive) — not required for the local demo
-- `openapi.yaml`: ingest, query, and replay API contract
-- `docs`: HLD/LLD, security model, operations, and cloud deployment guidance
-
-See the [high-level architecture](docs/ARCHITECTURE.md),
-[low-level design](docs/LLD.md), [security model](docs/SECURITY.md), and
-[operations runbook](docs/RUNBOOK.md).
+- `sdk/typescript`: batching client with stable event ids and retries
+- `cmd/analytics`: one Go binary; `SERVICE` picks `ingest`, `processor`, or `query`
+- `migrations`: ClickHouse events table and the PostgreSQL project / API-key tables
+- `web`: Next.js dashboard
+- `observability`: Prometheus scrape config and one Grafana board
+- `tests/k6/load.js`: the load check

@@ -1,5 +1,6 @@
 CREATE DATABASE IF NOT EXISTS analytics;
 
+-- One row per event_id: a retried event with the same id collapses into the existing row.
 CREATE TABLE IF NOT EXISTS analytics.events_raw
 (
     project_id UUID,
@@ -13,19 +14,15 @@ CREATE TABLE IF NOT EXISTS analytics.events_raw
     context String,
     schema_version UInt16 DEFAULT 1,
     is_late Bool DEFAULT false,
-    replay_id String DEFAULT '',
     ingested_at DateTime64(3, 'UTC') DEFAULT now64(3),
     event_date Date MATERIALIZED toDate(event_time)
 )
 ENGINE = ReplacingMergeTree(ingested_at)
--- A project/event ID always lands in the same bounded partition, even if a bad retry
--- changes its timestamp or name; ReplacingMergeTree can therefore deduplicate it.
 PARTITION BY cityHash64(toString(project_id), event_id) % 16
 ORDER BY (project_id, event_id)
 TTL event_date + INTERVAL 400 DAY DELETE
 SETTINGS index_granularity = 8192;
 
--- Durable dedup is guaranteed at query time with FINAL; background merges compact copies.
 CREATE TABLE IF NOT EXISTS analytics.events_by_minute
 (
     project_id UUID,
