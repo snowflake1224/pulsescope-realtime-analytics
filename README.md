@@ -1,6 +1,13 @@
 # PulseScope
 
-A small product-analytics system. A TypeScript SDK batches events, each with a stable `event_id`. A Go ingest service accepts them and puts them on Redpanda, a Go processor writes them to ClickHouse, and a Next.js dashboard shows a funnel: users who did step A and then step B. If a client retries an event with the same `event_id`, it is counted once, because the events table keeps one row per `event_id`. A replay would also keep the same `event_id`.
+A small product-analytics system. A TypeScript SDK batches events, each with a stable `event_id`. A Go ingest service accepts them and puts them on Redpanda, a Go processor writes them to ClickHouse, and a Next.js dashboard shows a funnel: users who did step A and then step B.
+
+If a client retries an event with the same `event_id`, it is counted once. Two layers handle this:
+
+- Ingest drops ids it has seen in the last 24 hours with a Redis `SETNX`. It removes those keys again if the write to Redpanda fails, so the client's retry is not dropped.
+- The ClickHouse table (`ReplacingMergeTree`, ordered by `event_id`) keeps one row per `event_id`, and queries read it with `FINAL`. This also covers retries after 24 hours and replays, which keep the same `event_id`.
+
+Stack: Go, Redpanda (Kafka API), ClickHouse, PostgreSQL (projects and API keys), Redis (ingest dedup), Next.js, Prometheus and Grafana.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the one-page design.
 
